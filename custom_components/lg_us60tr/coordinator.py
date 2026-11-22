@@ -93,6 +93,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
             self._preferred_source = None
         stored_powered = entry.options.get(CONF_POWERED)
         self._powered = stored_powered if isinstance(stored_powered, bool) else None
+        self._last_forced_input_time: float = 0.0
         _LOGGER.debug(
             "Created on-demand coordinator for %s with RFCOMM channels %s (timeout %.1fs)",
             self.address,
@@ -159,7 +160,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         return state
 
     def _refresh(self, previous_source: InputSource | None) -> SoundbarState:
-        return self._run_command(None, None)
+        return self._run_command(None, previous_source)
 
     async def async_turn_on(self) -> None:
         await self._async_command(None)
@@ -201,7 +202,11 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         _LOGGER.debug(
             "Running soundbar operation %s with arguments %r", operation, args
         )
-        restore_source = self._preferred_source if method is None else None
+        restore_source = (
+            None
+            if method in {"set_input_source", "power_off"}
+            else self._preferred_source
+        )
         try:
             state = await self.hass.async_add_executor_job(
                 partial(self._run_command, method, restore_source, *args)
@@ -277,15 +282,25 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
                 target_source = None
 
         if target_source is not None and state.input_source != target_source:
-            _LOGGER.info(
-                "Soundbar connected (input: %s); forcing configured input %s",
-                state.input_source.label if state.input_source else "unknown",
-                target_source.label,
-            )
-            return self._client.set_input_source(
-                target_source,
-                timeout=COMMAND_TIMEOUT,
-            )
+            import time
+            now = time.monotonic()
+            # Prevent rapid input switching (60-second grace period)
+            if now - self._last_forced_input_time < 60.0:
+                _LOGGER.debug(
+                    "Skipping forced input switch (grace period: %.1fs since last switch)",
+                    now - self._last_forced_input_time,
+                )
+            else:
+                _LOGGER.info(
+                    "Soundbar connected (input: %s); forcing configured input %s",
+                    state.input_source.label if state.input_source else "unknown",
+                    target_source.label,
+                )
+                self._last_forced_input_time = now
+                return self._client.set_input_source(
+                    target_source,
+                    timeout=COMMAND_TIMEOUT,
+                )
         return state
     @callback
     def _record_success(
