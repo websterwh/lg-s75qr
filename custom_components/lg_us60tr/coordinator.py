@@ -159,7 +159,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         return state
 
     def _refresh(self, previous_source: InputSource | None) -> SoundbarState:
-        return self._run_command(None, previous_source)
+        return self._run_command(None, None)
 
     async def async_turn_on(self) -> None:
         await self._async_command(None)
@@ -201,11 +201,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         _LOGGER.debug(
             "Running soundbar operation %s with arguments %r", operation, args
         )
-        restore_source = (
-            None
-            if method in {"set_input_source", "power_off"}
-            else self._preferred_source
-        )
+        restore_source = self._preferred_source if method is None else None
         try:
             state = await self.hass.async_add_executor_job(
                 partial(self._run_command, method, restore_source, *args)
