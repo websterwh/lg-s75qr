@@ -91,6 +91,15 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
             self._preferred_source = InputSource(entry.options[CONF_LAST_INPUT_SOURCE])
         except (KeyError, TypeError, ValueError):
             self._preferred_source = None
+        # Tracks the last known NON-Bluetooth input, used exclusively to restore
+        # the soundbar after it wakes onto Bluetooth. Must never be set to
+        # Bluetooth itself, or the restore logic permanently disables itself.
+        self._restore_target_source: InputSource | None = (
+            self._preferred_source
+            if self._preferred_source is not None
+            and self._preferred_source is not InputSource.BLUETOOTH
+            else None
+        )
         stored_powered = entry.options.get(CONF_POWERED)
         self._powered = stored_powered if isinstance(stored_powered, bool) else None
         _LOGGER.debug(
@@ -125,6 +134,8 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
             self._powered = True
             if state.input_source is not None:
                 self._preferred_source = state.input_source
+                if state.input_source is not InputSource.BLUETOOTH:
+                    self._restore_target_source = state.input_source
         self.async_set_updated_data(state)
 
     @callback
@@ -145,9 +156,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
     async def _async_update_data(self) -> SoundbarState:
         _LOGGER.debug("Refreshing soundbar state in an explicit SPP session")
         try:
-            state = await self.hass.async_add_executor_job(
-                self._refresh, self._preferred_source
-            )
+            state = await self.hass.async_add_executor_job(self._refresh)
         except (OSError, TimeoutError) as error:
             _LOGGER.warning("Soundbar refresh failed: %s", error)
             if self._persistent_connection:
@@ -158,8 +167,8 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         self._record_success(state, powered=state.connected)
         return state
 
-    def _refresh(self, previous_source: InputSource | None) -> SoundbarState:
-        return self._run_command(None, previous_source)
+    def _refresh(self) -> SoundbarState:
+        return self._run_command(None)
 
     async def async_turn_on(self) -> None:
         await self._async_command(None)
@@ -201,14 +210,9 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         _LOGGER.debug(
             "Running soundbar operation %s with arguments %r", operation, args
         )
-        restore_source = (
-            None
-            if method in {"set_input_source", "power_off"}
-            else self._preferred_source
-        )
         try:
             state = await self.hass.async_add_executor_job(
-                partial(self._run_command, method, restore_source, *args)
+                partial(self._run_command, method, *args)
             )
         except (OSError, TimeoutError) as error:
             _LOGGER.info(
@@ -218,7 +222,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
             )
             try:
                 state = await self.hass.async_add_executor_job(
-                    partial(self._run_command, method, restore_source, *args)
+                    partial(self._run_command, method, *args)
                 )
             except (OSError, TimeoutError) as retry_error:
                 _LOGGER.exception("Soundbar operation %s failed on retry", operation)
@@ -237,7 +241,6 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
     def _run_command(
         self,
         method: str | None,
-        previous_source: InputSource | None,
         *args: Any,
     ) -> SoundbarState:
         with self._io_lock:
@@ -246,7 +249,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
                     if method is None:
                         self._client.query_state(timeout=COMMAND_TIMEOUT)
                 else:
-                    self._connect(previous_source)
+                    self._connect()
 
                 if method is not None:
                     command = getattr(self._client, method)
@@ -258,7 +261,7 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
                 if not self._persistent_connection:
                     self._client.close()
             return self._client.state
-    def _connect(self, previous_source: InputSource | None) -> SoundbarState:
+    def _connect(self) -> SoundbarState:
         _LOGGER.info("Opening on-demand RFCOMM connection to %s", self.address)
         self._client.close()
         state = self._client.connect(timeout=self._connect_timeout)
@@ -269,11 +272,10 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
 
         if forced_opt == "restore_previous":
             if (
-                previous_source is not None
-                and previous_source is not InputSource.BLUETOOTH
+                self._restore_target_source is not None
                 and state.input_source is InputSource.BLUETOOTH
             ):
-                target_source = previous_source
+                target_source = self._restore_target_source
         elif forced_opt and forced_opt not in ("none", "disabled"):
             try:
                 target_source = InputSource.from_name(forced_opt)
@@ -302,6 +304,8 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         self._powered = powered
         if update_source and state.input_source is not None:
             self._preferred_source = state.input_source
+            if state.input_source is not InputSource.BLUETOOTH:
+                self._restore_target_source = state.input_source
 
         options = dict(self._entry.options)
         options[CONF_POWERED] = powered
