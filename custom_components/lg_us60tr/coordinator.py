@@ -248,6 +248,13 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
                 if self._client.state.connected:
                     if method is None:
                         self._client.query_state(timeout=COMMAND_TIMEOUT)
+                        # A live session can still lose the soundbar to Bluetooth
+                        # (paired phone reconnecting, standby/wake, the TV moving
+                        # inputs). Enforcing here means the forced input is
+                        # applied on every poll, not only after a new session.
+                        self._apply_forced_input(
+                            self._client.state, on_connect=False
+                        )
                 else:
                     self._connect()
 
@@ -265,34 +272,58 @@ class LGUS60TRCoordinator(DataUpdateCoordinator[SoundbarState]):
         _LOGGER.info("Opening on-demand RFCOMM connection to %s", self.address)
         self._client.close()
         state = self._client.connect(timeout=self._connect_timeout)
+        return self._apply_forced_input(state, on_connect=True)
+
+    def _forced_target_source(self) -> InputSource | None:
+        """Return the input the soundbar is meant to sit on, if configured."""
         forced_opt = self._entry.options.get(
             CONF_FORCED_INPUT_SOURCE, DEFAULT_FORCED_INPUT_SOURCE
         )
-        target_source: InputSource | None = None
-
         if forced_opt == "restore_previous":
-            if (
-                self._restore_target_source is not None
-                and state.input_source is InputSource.BLUETOOTH
-            ):
-                target_source = self._restore_target_source
-        elif forced_opt and forced_opt not in ("none", "disabled"):
-            try:
-                target_source = InputSource.from_name(forced_opt)
-            except ValueError:
-                target_source = None
+            return self._restore_target_source
+        if not forced_opt or forced_opt in ("none", "disabled"):
+            return None
+        try:
+            return InputSource.from_name(forced_opt)
+        except ValueError:
+            return None
 
-        if target_source is not None and state.input_source != target_source:
-            _LOGGER.info(
-                "Soundbar connected (input: %s); forcing configured input %s",
-                state.input_source.label if state.input_source else "unknown",
-                target_source.label,
-            )
+    def _apply_forced_input(
+        self, state: SoundbarState, *, on_connect: bool
+    ) -> SoundbarState:
+        """Put the soundbar back on the configured input when it drifts away.
+
+        Opening an RFCOMM session always wakes the soundbar onto Bluetooth, so a
+        mismatch right after connecting is corrected whatever it is. While an
+        existing session stays open only a Bluetooth latch is undone: any other
+        input was picked by the user or by the TV and must not be fought.
+        """
+        target_source = self._forced_target_source()
+        if (
+            target_source is None
+            or state.input_source is None
+            or state.input_source == target_source
+        ):
+            return state
+        if not on_connect and state.input_source is not InputSource.BLUETOOTH:
+            return state
+        _LOGGER.info(
+            "Soundbar input drifted to %s; forcing configured input %s",
+            state.input_source.label,
+            target_source.label,
+        )
+        try:
             return self._client.set_input_source(
-                target_source,
-                timeout=COMMAND_TIMEOUT,
+                target_source, timeout=COMMAND_TIMEOUT
             )
-        return state
+        except TimeoutError as error:
+            # Keep the refreshed state and let the next poll retry.
+            _LOGGER.warning(
+                "Forced input switch to %s was not confirmed: %s",
+                target_source.label,
+                error,
+            )
+            return self._client.state
     @callback
     def _record_success(
         self,

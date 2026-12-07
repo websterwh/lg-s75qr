@@ -95,8 +95,11 @@ class LGUS60TRMediaPlayer(LGUS60TREntity, MediaPlayerEntity):
     @property
     @override
     def sound_mode_list(self) -> list[str]:
-        base = ["TV Sound Mode Share"] if (self.coordinator.data and self.coordinator.data.tv_mode_control) else []
-        return base + [mode.label for mode in self.coordinator.data.available_modes]
+        # Keep this list stable: toggling it with tv_mode_control made Home
+        # Assistant log "updating its capabilities too often" every wake-up.
+        return ["TV Sound Mode Share"] + [
+            mode.label for mode in self.coordinator.data.available_modes
+        ]
     @override
     async def async_turn_on(self) -> None:
         await self.coordinator.async_turn_on()

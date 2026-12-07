@@ -7,9 +7,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
+from .const import DEFAULT_NAME
 from .coordinator import LGUS60TRCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+# Titles written by the model-specific builds this integration grew out of only
+# feed the device name; entity_ids are derived once and stay untouched by this.
+_LEGACY_TITLE_MARKERS = ("US60TR", "US60T", "US70TR", "S60TR", "S70T")
 
 LGUS60TRConfigEntry: TypeAlias = ConfigEntry[LGUS60TRCoordinator]
 
@@ -20,6 +25,15 @@ PLATFORMS = (
     Platform.SENSOR,
     Platform.SELECT,
 )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Retitle an entry created by an older, model-specific build."""
+    if entry.version < 2:
+        if any(marker in entry.title for marker in _LEGACY_TITLE_MARKERS):
+            hass.config_entries.async_update_entry(entry, title=DEFAULT_NAME)
+        _LOGGER.info("Migrated soundbar entry %s to version 2", entry.entry_id)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LGUS60TRConfigEntry) -> bool:

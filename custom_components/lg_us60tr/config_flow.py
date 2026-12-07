@@ -41,7 +41,7 @@ _LOGGER = logging.getLogger(__name__)
 class LGUS60TRConfigFlow(ConfigFlow, domain=DOMAIN):
     """Configure an LG soundbar through the Home Assistant UI."""
 
-    VERSION = 1
+    VERSION = 2
 
     @staticmethod
     @callback

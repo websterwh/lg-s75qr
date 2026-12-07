@@ -35,13 +35,17 @@ class LinuxRFCOMMTransport:
 
     @property
     def connected(self) -> bool:
-        with self._lock:
-            return self._socket is not None
+        # Deliberately lock-free: entity properties read this from the event
+        # loop, and the lock is held for the whole connect() attempt. Reference
+        # reads are atomic, so a stale-in-progress value is harmless.
+        return self._socket is not None
 
     @property
     def channel(self) -> int | None:
-        with self._lock:
-            return self._channel
+        # Lock-free for the same reason as `connected`: taking self._lock here
+        # blocked the event loop for the entire connect timeout (~12s) and made
+        # sensor.rfcomm_channel log a multi-second state update.
+        return self._channel
 
     def connect(
         self,
@@ -118,7 +122,9 @@ class LinuxRFCOMMTransport:
                     except OSError as error:
                         candidate.close()
                         desc = self._describe_os_error(error)
-                        if error.errno in (16, 104) and attempt == 0:  # EBUSY or ECONNRESET
+                        if (
+                            error.errno in (16, 104, 114) and attempt == 0
+                        ):  # EBUSY, ECONNRESET or EALREADY (link still resetting)
                             _LOGGER.debug(
                                 "RFCOMM channel %s returned errno %d (%s); waiting 0.8s for soundbar link to reset...",
                                 channel,
